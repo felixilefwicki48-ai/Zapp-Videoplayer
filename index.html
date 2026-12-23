@@ -396,10 +396,10 @@ class Player{
     v.addEventListener('timeupdate',()=>this.tick());
     v.addEventListener('ended',()=>{if(this.one&&!this.zapp){v.currentTime=0;this.start()}else this.next()});
     v.addEventListener('error',()=>{if(v.getAttribute('src'))this.fail()});
-    for(const n of['play','pause','volumechange'])v.addEventListener(n,()=>{this.ui();if(n!=='volumechange')this.wake();else if(!v.muted&&this.want){this.want=false;this.msg('')}});
+    for(const n of['play','pause','volumechange'])v.addEventListener(n,()=>{this.ui();if(n==='play'){if(root.classList.contains('ui'))this.wake()}else if(n==='volumechange'&&!v.muted&&this.want){this.want=false;this.msg('')}});
     root.addEventListener('click',e=>{const b=e.target.closest('button');if(b)this.act(b.dataset.a)});
     let down=null;
-    root.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')this.wake()});
+    root.addEventListener('pointermove',e=>{const m=e.screenX+','+e.screenY;if(e.pointerType==='mouse'&&m!==this.mp){this.mp=m;this.wake()}});   // nur bei echter Mausbewegung, nicht wenn sich das Fenster anpasst
     root.addEventListener('pointerdown',e=>{
       active=this;frame.doc.userActivated=true;
       if(this.want){this.want=false;v.muted=false;solo(this);this.msg('')}
@@ -509,7 +509,8 @@ class Player{
     else if(a==='mute'){this.want=false;this.msg('');v.muted=!v.muted;if(!v.muted){if(!v.volume)v.volume=.5;solo(this)}}
     else if(a==='full'){const d=this.frame.doc;fsEl(d)?fsExit(d):fsGo(this.frame.kind==='win'?d.documentElement:this.frame.host)}
     else if(a==='close')return this.close();
-    this.ui();this.wake();
+    this.ui();
+    if(!/^(next|prev)$/.test(a)||this.root.classList.contains('ui'))this.wake();   // Videowechsel blendet die Bedienung nicht ein
   }
   msg(t){this.e.msg.textContent=t;this.e.msg.hidden=!t}
   ui(){
