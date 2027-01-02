@@ -56,10 +56,27 @@ h1{font-size:clamp(26px,4vw,36px);line-height:1.05;margin:0 auto 0 0;letter-spac
 @media(max-width:460px){.len{grid-template-columns:minmax(0,1fr) auto}.len span{grid-column:1/-1}.go button{padding:0 12px}}
 </style>
 <style>
-#stat{background:light-dark(#ffe9a8,#4a3c10);padding-block:14px}
-#stat p{margin:0;max-width:70ch}#stat b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+#stat,#scan{background:var(--soft);padding-block:16px}#scan{border-top:1px solid var(--line)}
+.pg{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 20px;align-items:center}
+.pg p{margin:0;max-width:75ch}.pg b{display:block;font-size:18px;font-variant-numeric:tabular-nums}.pg p span{color:var(--dim)}
+.pg button{background:var(--bg);border:1px solid var(--line)}
+.bal{grid-column:1/-1;height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.bal i{display:block;height:100%;width:0;border-radius:5px;background:light-dark(var(--blue),#8ea3ff);transition:width .5s}
+.bal.un i{width:30%;animation:lauf 1.8s ease-in-out infinite alternate}
+@keyframes lauf{from{transform:translateX(0)}to{transform:translateX(233%)}}
+#gbBox{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+#gb{min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px;font-size:16px}
+@media(max-width:560px){.pg{grid-template-columns:minmax(0,1fr)}}
 </style>
-<div id="stat" role="status" hidden><div class="wrap"><p><b id="statT"></b><span id="statX"></span></p></div></div>
+<div id="stat" hidden><div class="wrap pg">
+  <p><b id="statT"></b><span id="statX"></span></p><button id="statB"></button>
+  <div class="bal" id="statP" role="progressbar" aria-label="Import"><i></i></div>
+  <label id="gbBox">Ungefähre Größe deiner Auswahl <select id="gb"></select></label>
+</div></div>
+<div id="scan" hidden><div class="wrap pg">
+  <p><b id="scanT"></b><span id="scanX"></span></p><button id="scanB">Einlesen abbrechen</button>
+  <div class="bal" id="scanP" role="progressbar" aria-label="Videos einlesen"><i></i></div>
+</div></div>
 <section id="panel" aria-label="Wiedergabe"><div class="wrap">
   <div class="go"><button id="play" disabled></button><button id="zapp" disabled></button></div>
   <div class="set">
@@ -237,14 +254,25 @@ $('clear').onclick=()=>{closeAll();list.forEach(i=>i.url&&URL.revokeObjectURL(i.
 
 /* Dauer, Format und Vorschaubild nacheinander einlesen */
 let scanning=false;
+function balken(id,x){const e=$(id);e.classList.toggle('un',x==null);e.firstElementChild.style.width=x==null?'':x*100+'%';x==null?e.removeAttribute('aria-valuenow'):e.setAttribute('aria-valuenow',Math.round(x*100))}
+const restText=s=>s<10?'Noch wenige Sekunden':s<55?'Noch etwa '+Math.ceil(s/10)*10+' Sekunden':s<90?'Noch etwa 1 Minute':'Noch etwa '+Math.round(s/60)+' Minuten';
+$('scanB').onclick=()=>{list.forEach(i=>i.seen=true);$('scan').hidden=true;say('Einlesen abgebrochen. Alle Videos bleiben in der Liste und sind abspielbar, einigen fehlt nur das Vorschaubild.')};
 async function scan(){
   if(scanning)return;scanning=true;
   const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';
   const wait=(ok,ms)=>new Promise(r=>{const t=setTimeout(()=>done('time'),ms),a=()=>done('ok'),b=()=>done('err');
     const done=x=>{clearTimeout(t);v.removeEventListener(ok,a);v.removeEventListener('error',b);r(x)};v.addEventListener(ok,a);v.addEventListener('error',b)});
+  let done=0,ms=0;
+  const zeig=()=>{
+    const left=list.filter(i=>!i.seen).length,all=done+left;$('scan').hidden=!left||all<5;
+    $('scanT').textContent=`Videos werden eingelesen: ${done} von ${all}`;
+    $('scanX').textContent=(done<2?'Restzeit wird berechnet':restText(ms/done*left/1000))+'. Du kannst schon abspielen.';
+    balken('scanP',done/all)};
+  zeig();
   for(let it;it=list.find(i=>!i.seen);){
     while(touch&&players.length)await new Promise(r=>setTimeout(r,800)); // auf dem iPad nicht neben der Wiedergabe
-    it.seen=true;
+    if(it.seen||!list.includes(it))continue;
+    const t0=performance.now();it.seen=true;
     v.src=url(it);v.load();
     const r=await wait('loadeddata',8000);
     if(r==='err'&&v.error?.code>=3)it.bad=true;
@@ -253,35 +281,67 @@ async function scan(){
       if(isFinite(v.duration)){const s=wait('seeked',4000);v.currentTime=v.duration*.2;await s}
       try{const c=document.createElement('canvas'),k=192/Math.max(it.w,it.h*1.6);c.width=it.w*k;c.height=it.h*k;c.getContext('2d').drawImage(v,0,0,c.width,c.height);it.thumb=c.toDataURL('image/jpeg',.7)}catch{}
     }
-    paint(it);
+    paint(it);done++;ms+=performance.now()-t0;zeig();
   }
-  v.removeAttribute('src');v.load();scanning=false;
+  $('scan').hidden=true;v.removeAttribute('src');v.load();scanning=false;
 }
 
 /* ---------- Ordner und Dateien wählen ---------- */
 /* Sichtbarer Status: Das iPad kopiert gewählte Videos erst, bevor die Seite sie bekommt */
-let stTimer=0;
-function status(t,x=''){clearInterval(stTimer);$('stat').hidden=!t;$('statT').textContent=t||'';$('statX').textContent=x}
+let stTimer=0,lauf=null;      // lauf = aktueller Import, null = keiner
+function status(t,x=''){clearInterval(stTimer);lauf=null;$('stat').hidden=!t;$('statT').textContent=t||'';$('statX').textContent=x;$('statP').hidden=$('gbBox').hidden=true;$('statB').textContent='OK'}
+$('statB').onclick=()=>{
+  if(!lauf)return status();
+  const geraet=lauf.input;
+  if(geraet){const alt=$(geraet),neu=alt.cloneNode();alt.replaceWith(neu);bind(neu)}   // was das alte Feld noch liefert, wird ignoriert
+  lauf.stop=true;
+  status('Import abgebrochen',geraet?'Deine Playlist ist unverändert. Das Gerät kopiert im Hintergrund eventuell noch kurz weiter. Wird es dadurch langsam, lade die Seite neu.':'Deine Playlist ist unverändert.');
+};
 const isOld=()=>{const m=/Version\/(\d+)\.(\d+)/.exec(navigator.userAgent);return iOS&&m&&(+m[1]<18||+m[1]===18&&+m[2]<4)}; // Ordnerauswahl erst ab iPadOS 18.4
 function pickInput(id){
   if(id==='inDir'&&isOld()){status('Dieses iPad kann noch keine ganzen Ordner übergeben.','Das geht ab iPadOS 18.4. Tippe auf „Einzelne Videos“, öffne den Ordner und markiere dort die Videos.');return}
   const i=$(id);i.value='';i.click();
   if(!touch)return;
-  const t0=Date.now();
-  const show=()=>{const s=(Date.now()-t0)/1000;$('statT').textContent='Warte auf die Videos vom Gerät … '+clock(s);
-    $('statX').textContent=s<90?'Das Gerät kopiert die gewählten Videos zuerst. Bei vielen oder großen Dateien dauert das, bitte die Seite offen lassen.':'Das dauert ungewöhnlich lange. Lade iCloud-Videos vorher in „Dateien“ herunter oder füge über „Einzelne Videos“ erst einmal 5 bis 10 Stück hinzu.'};
-  status(' ');show();stTimer=setInterval(show,1000);
+  status(' ');
+  const me=lauf={input:id,t0:Date.now()};
+  const alt=S.gb?Math.max(1,Math.round(S.gb)):0;
+  $('gb').innerHTML='<option value="0">unbekannt</option>'+[...new Set([1,2,3,5,10,15,20,30,40,50,75,100,alt])].filter(Boolean).sort((a,b)=>a-b).map(g=>`<option value="${g}">${g} GB${g===alt?' (wie zuletzt)':''}</option>`).join('');
+  $('gb').value=alt;
+  $('statP').hidden=$('gbBox').hidden=false;$('statB').textContent='Import abbrechen';
+  /* Der Browser meldet beim Kopieren keinen Fortschritt: Schätzung aus Größe und Tempo des letzten Imports */
+  const show=()=>{
+    const s=(Date.now()-me.t0)/1000,soll=$('gb').value*1000/(S.tempo||30);
+    $('statT').textContent=!soll?'Das Gerät kopiert die Videos … seit '+clock(s):s<soll*.95?restText(soll-s)+' (geschätzt)':'Gleich fertig, es dauert etwas länger als geschätzt';
+    $('statX').textContent=(soll?'Das Gerät kopiert die Videos seit '+clock(s)+'. ':'Wähle unten die ungefähre Größe, dann siehst du die geschätzte Restzeit. ')+'Bitte die Seite offen lassen.';
+    balken('statP',soll?Math.min(.95,s/soll):null);
+  };
+  $('gb').onchange=show;show();scrollTo(0,0);stTimer=setInterval(show,1000);
+}
+function bind(i){
+  i.onchange=()=>{
+    if(!i.isConnected)return;      // Import wurde abgebrochen
+    const f=[...i.files];
+    if(lauf?.input===i.id){const mb=f.reduce((a,x)=>a+x.size,0)/1e6,s=(Date.now()-lauf.t0)/1000;if(mb>300&&s>5){S.tempo=clamp(mb/s,3,2000);S.gb=mb/1000;save()}}
+    add(f)};
+  i.addEventListener('cancel',()=>i.isConnected&&status());
 }
 const canPick='showDirectoryPicker'in window&&window.top===window&&!touch;
 const db=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('zappplayer',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onerror=()=>rej(o.error);o.onsuccess=()=>{const r=fn(o.result.transaction('kv',mode).objectStore('kv'));r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}});
-async function walk(h,path,out){
+async function walk(h,path,out,me){
   for await(const e of h.values()){
-    if(e.kind==='directory')await walk(e,path+e.name+'/',out);
-    else try{if(isVideo({name:e.name,type:''})){const f=await e.getFile();f.relPath=path+e.name;out.push(f)}}catch{}
+    if(me.stop)return out;
+    if(e.kind==='directory')await walk(e,path+e.name+'/',out,me);
+    else try{if(isVideo({name:e.name,type:''})){const f=await e.getFile();f.relPath=path+e.name;out.push(f);if(!me.stop)$('statT').textContent='Ordner wird gelesen: '+out.length+(out.length===1?' Video':' Videos')+' gefunden'}}catch{}
   }
   return out;
 }
-async function loadDir(h){say('Ordner wird gelesen …');add(await walk(h,h.name+'/',[]))}
+async function loadDir(h){
+  status('Ordner wird gelesen …');const me=lauf={};
+  $('statP').hidden=false;balken('statP',null);$('statB').textContent='Import abbrechen';
+  scrollTo(0,0);
+  let f;try{f=await walk(h,h.name+'/',[],me)}catch(e){if(!me.stop)status();throw e}
+  if(!me.stop)add(f);
+}
 async function pickDir(){
   if(!canPick)return pickInput('inDir');
   let h;
@@ -292,7 +352,7 @@ async function pickDir(){
 $('pickDir').onclick=$('moreDir').onclick=pickDir;
 $('pickFiles').onclick=$('moreFiles').onclick=()=>pickInput('inFiles');
 $('pickMedia').onclick=()=>pickInput('inMedia');$('pickMedia').hidden=!touch;
-for(const i of['inDir','inFiles','inMedia']){$(i).onchange=e=>add([...e.target.files]);$(i).addEventListener('cancel',()=>status())}
+for(const i of['inDir','inFiles','inMedia'])bind($(i));
 if(canPick)db('readonly',s=>s.get('dir')).then(h=>{
   if(!h)return;const b=$('again');b.hidden=false;b.textContent='Letzter Ordner: '+h.name;
   b.onclick=async()=>{try{if(await h.requestPermission({mode:'read'})==='granted'){b.hidden=true;await loadDir(h)}}catch{say('Der Ordner wurde nicht mehr gefunden. Bitte neu öffnen.')}};
@@ -473,6 +533,7 @@ class Player{
   }
   meta(){
     const v=this.v;
+    const it=this.cur;if(!it.dur){it.dur=v.duration;it.w=v.videoWidth;it.h=v.videoHeight;paint(it)}
     if(v.videoWidth)this.frame.shape(v.videoWidth/v.videoHeight);
     const room=v.duration-this.len;
     if(this.zapp&&this.rand&&isFinite(room)&&room>1)v.currentTime=Math.random()*room;
